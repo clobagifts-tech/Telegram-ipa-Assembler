@@ -1,4 +1,4 @@
-name: Build Telegram iOS 13.5 (unsigned test)
+name: Build Telegram iOS 13.5 (V4 unsigned test)
 "on": workflow_dispatch
 permissions:
   contents: read
@@ -13,9 +13,7 @@ jobs:
           set -euo pipefail
           git clone --recursive -j4 https://github.com/TelegramMessenger/Telegram-iOS.git telegram-ios
           cd telegram-ios
-          if git rev-parse --verify release-13.5 >/dev/null 2>&1; then
-            git checkout release-13.5
-          fi
+          git checkout --detach 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
           git submodule update --init --recursive -j4
           git rev-parse HEAD
           python3 -c 'import json; v=json.load(open("versions.json")); print(v); assert v["app"] == "13.5", "Expected Telegram 13.5"; assert v["xcode"] == "27.1", "Unexpected Xcode requirement"'
@@ -31,6 +29,21 @@ jobs:
           set -euo pipefail
           grep -q 'name = "disableProvisioningProfiles"' Telegram/BUILD
           printf '\n%s\n%s\n' 'build --//Telegram:disableProvisioningProfiles=true' 'build --features=disable_legacy_signing' >> .bazelrc
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("build-system/bazel-rules/rules_apple/apple/internal/partials/provisioning_profile.bzl")
+          src = p.read_text()
+          # For this unsigned test artifact only, omit embedding a missing profile.
+          pattern = r'(?m)^    if not profile_artifact:\n        fail\([\s\S]*?^        \)\n'
+          match = re.search(pattern, src)
+          assert match and "no provisioning_profile attribute" in match.group(), "Unexpected rules_apple source"
+          out, count = re.subn(pattern, "    if not profile_artifact:\n        return struct(bundle_files = [])\n", src, count=1)
+          assert count == 1
+          p.write_text(out)
+          print("Unsigned packaging patch applied")
+          PY
+          git -C build-system/bazel-rules/rules_apple diff --stat
       - name: Build ARM64 test IPA
         working-directory: telegram-ios
         shell: bash
@@ -40,7 +53,7 @@ jobs:
             --configurationPath=build-system/appstore-configuration.json \
             --codesigningInformationPath=build-system/fake-codesigning \
             --buildNumber=37946 \
-            --configuration=release_arm64
+            --configuration=release_arm64 2>&1 | tee "$GITHUB_WORKSPACE/build-v4.log"
           mkdir -p "$GITHUB_WORKSPACE/output"
           if [ -f bazel-bin/Telegram/Telegram.ipa ]; then
             cp bazel-bin/Telegram/Telegram.ipa "$GITHUB_WORKSPACE/output/Telegram-13.5.ipa"
@@ -65,3 +78,10 @@ jobs:
           name: Telegram-13.5-unsigned-IPA
           path: output/
           if-no-files-found: error
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-v4-log
+          path: build-v4.log
+          if-no-files-found: warn
