@@ -1,1 +1,62 @@
 
+name: Build Telegram iOS 13.5
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 360
+    steps:
+      - name: Fetch official Telegram source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --recursive -j4 https://github.com/TelegramMessenger/Telegram-iOS.git telegram-ios
+          cd telegram-ios
+          if git rev-parse --verify release-13.5 >/dev/null 2>&1; then
+            git checkout release-13.5
+          fi
+          git submodule update --init --recursive -j4
+          git rev-parse HEAD
+          python3 -c 'import json; v=json.load(open("versions.json")); print(v); assert v["app"] == "13.5", "Expected Telegram 13.5"; assert v["xcode"] == "27.1", "Unexpected Xcode requirement"'
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+          df -h
+      - name: Build ARM64 verification IPA
+        working-directory: telegram-ios
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -u build-system/Make/Make.py build \
+            --configurationPath=build-system/appstore-configuration.json \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --buildNumber=37946 \
+            --configuration=release_arm64
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          if [ -f bazel-bin/Telegram/Telegram.ipa ]; then
+            cp bazel-bin/Telegram/Telegram.ipa "$GITHUB_WORKSPACE/output/Telegram-13.5.ipa"
+          else
+            cp build/artifacts/Telegram.ipa "$GITHUB_WORKSPACE/output/Telegram-13.5.ipa"
+          fi
+          git rev-parse HEAD > "$GITHUB_WORKSPACE/output/source-commit.txt"
+          cd "$GITHUB_WORKSPACE/output"
+          python3 - <<'PY'
+          import plistlib, zipfile, re
+          with zipfile.ZipFile('Telegram-13.5.ipa') as z:
+              p = next(n for n in z.namelist() if re.fullmatch(r'Payload/[^/]+\.app/Info\.plist', n))
+              info = plistlib.loads(z.read(p))
+              print('App version:', info['CFBundleShortVersionString'])
+              print('Build:', info['CFBundleVersion'])
+              assert info['CFBundleShortVersionString'] == '13.5'
+          PY
+          shasum -a 256 Telegram-13.5.ipa > SHA256.txt
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Telegram-13.5-IPA
+          path: output/
+          if-no-files-found: error
