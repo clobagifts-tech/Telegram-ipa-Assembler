@@ -1,7 +1,5 @@
-
 name: Build Telegram iOS 13.5
-on:
-  workflow_dispatch:
+"on": workflow_dispatch
 permissions:
   contents: read
 jobs:
